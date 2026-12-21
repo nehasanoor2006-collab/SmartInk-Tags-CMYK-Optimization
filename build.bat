@@ -8,7 +8,7 @@ set CFLAGS=-Wall -Wextra -O2 -Iinclude
 set LDFLAGS=-Llib -lfreeglut -lopengl32 -lglu32 -lm
 
 echo Compiling C source files with GCC and FreeGLUT...
-%CC% %CFLAGS% main.c dashboard.c optimization.c color_conversion.c ml_classifier.c rl_optimizer.c sim3d.c -o smartink_tags.exe %LDFLAGS%
+%CC% %CFLAGS% src\main.c src\dashboard.c src\navigation.c src\printer_input.c src\optimization.c src\color_conversion.c src\ml_classifier.c src\rl_optimizer.c src\sim3d.c -o smartink_tags.exe %LDFLAGS%
 
 if %ERRORLEVEL% EQU 0 (
     echo.

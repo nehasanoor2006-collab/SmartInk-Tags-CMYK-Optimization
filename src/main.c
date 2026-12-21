@@ -12,13 +12,7 @@
 #include "dashboard.h"
 
 static void reshape(int w, int h) {
-    if (h <= 0) h = 1;
-    glViewport(0, 0, w, h);
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    gluOrtho2D(0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    dashboard_reshape(w, h);
 }
 
 static void timer_tick(int value) {
