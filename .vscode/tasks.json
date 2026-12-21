@@ -4,7 +4,7 @@
         {
             "label": "Build SmartInk Tags (OpenGL)",
             "type": "shell",
-            "command": "gcc -Wall -Wextra -O2 -Iinclude main.c dashboard.c optimization.c color_conversion.c -o smartink_tags.exe -Llib -lfreeglut -lopengl32 -lglu32",
+            "command": "gcc -Wall -Wextra -O2 -Iinclude main.c dashboard.c optimization.c color_conversion.c ml_classifier.c rl_optimizer.c sim3d.c -o smartink_tags.exe -Llib -lfreeglut -lopengl32 -lglu32 -lm",
             "group": {
                 "kind": "build",
                 "isDefault": true
