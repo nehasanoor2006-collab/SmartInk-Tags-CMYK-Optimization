@@ -13,6 +13,7 @@
 #include "ml_classifier.h"
 #include "rl_optimizer.h"
 #include "sim3d.h"
+#include "navigation.h"
 
 /* Window Dimensions */
 #define WINDOW_WIDTH  1220
@@ -40,6 +41,7 @@ typedef enum {
 /* Interactive state structure */
 typedef struct {
     int currentScreen;           /* Active screen index [0 .. 13] */
+    ScreenNavigation navigation;
     int selectedPreset;          /* 0: Light Blue, 1: Medium Blue, 2: Dark Blue, -1: Custom */
     RGBColor currentRGB;         /* Active RGB color */
     int r255, g255, b255;        /* RGB values in range 0-255 */
@@ -54,6 +56,12 @@ typedef struct {
     Sim3DState sim3d;
 
     int isCapturingAll;          /* 1 if automated batch capture is in progress */
+    int textFieldActive;
+    int hoveredDashboardCard;
+    int activeRgbField;
+    char rgbInputBuffer[5];
+    int rgbInputLength;
+    char printerInputMessage[64];
 } AppState;
 
 /* Global state access */
@@ -64,6 +72,7 @@ void init_dashboard(void);
 
 /* Rendering & animation callbacks */
 void render_dashboard(void);
+void dashboard_reshape(int width, int height);
 void update_dashboard_animation(float dt);
 
 /* Screen navigation */

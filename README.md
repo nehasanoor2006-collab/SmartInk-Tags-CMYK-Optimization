@@ -20,7 +20,8 @@
 3. **Interactive 3D OpenGL SmartInk Printer Simulation (`sim3d.c/.h`, Screen 12):**
    - Genuine 3D scene built directly in C and OpenGL (`GL_DEPTH_TEST`, `GL_LIGHTING`, specular materials, `gluPerspective`, procedural `GL_TEXTURE_2D` platen grid)
    - Multi-part 3D geometry: industrial printer chassis, stainless platen bed, rotating feed/exit rollers, sliding Z-gantry with dual chrome X-axis rods, moving print head with 4 CMYK micro-nozzles & spray droplets, 4 dynamic CMYK ink cartridges, operator console with status LED, and an extruded 3D hang tag with thickness, eyelet ring, and live progressive colour printing
-   - Interactive mouse orbit rotation, wheel/right-drag zoom, camera presets (`Iso`, `Front`, `Top`, `Side`), Play/Pause, Restart, and live RL vs Baseline ink mode toggle
+   - Interactive mouse orbit rotation, wheel/right-drag zoom, camera presets (`Iso`, `Front`, `Top`, `Side`), print speed control, Start/Pause/Reset, and live RL vs Baseline ink mode
+   - RGB presets, draggable sliders, typed values with `0-255` validation, a live colour preview, CMYK readout, and print progress
 4. **Reinforcement Learning – Tabular Q-Learning Ink Optimizer (`rl_optimizer.c/.h`, Screen 13):**
    - **Agent:** SmartInk Q-Learning optimization agent
    - **Environment:** Simulated subtractive CMYK tag printing environment (`C_eff = min(1, C + K)`)
@@ -38,24 +39,17 @@
 ```
 smartink_tags/
 │
-├── main.c                   # Entry point, GLUT_DEPTH window, 60 FPS timer & callbacks
-├── dashboard.h / .c         # 14-screen UI, navigation bar, charts, ML/RL/3D panels
-├── color_conversion.h / .c  # RGB <-> CMY/CMYK math utilities
-├── optimization.h / .c      # Baseline, UCR, GCR, and Heuristic Optimized CMYK models
-├── ml_classifier.h / .c     # KNN colour classifier (RGB + HSV features, confusion matrix)
-├── rl_optimizer.h / .c      # Tabular Q-Learning MDP, training, inference & Q-table I/O
-├── sim3d.h / .c             # 3D OpenGL SmartInk printer, camera, lighting & textures
-│
-├── data/
-│   ├── color_train_synthetic.csv  # 300 synthetic labelled RGB/HSV training samples
-│   ├── color_test_synthetic.csv   # 120 unseen synthetic test samples
-│   └── rl_qtable.dat              # Saved learned Q-table & episode training history
-│
-├── test_optimization.c      # Verifies reference benchmark ink calculations
-├── test_ml_rl.c             # Verifies KNN evaluation & Q-Learning convergence
-├── Makefile                 # MinGW GCC build configuration
+├── src/                     # Application C sources, including navigation and RGB input validation
+├── include/                 # Application headers and bundled include/GL FreeGLUT headers
+├── tests/                   # Optimization, ML/RL, navigation, RGB input and printer tests
+├── data/                    # Synthetic color datasets and saved RL Q-table
+├── lib/                     # Bundled FreeGLUT libraries
+├── freeglut.dll             # FreeGLUT runtime library
+├── libfreeglut.dll          # FreeGLUT runtime library (compatibility copy)
+├── smartink_tags.exe        # Built application
+├── Makefile                 # MinGW GCC build and test targets
 ├── build.bat                # One-click Windows build & run script
-└── include/, lib/, freeglut.dll   # Bundled portable FreeGLUT 3.8.0 (MinGW 32-bit)
+└── .vscode/                 # VS Code build and debug configurations
 ```
 
 ---
@@ -65,23 +59,19 @@ smartink_tags/
 ### Option A: One-Click Windows Script
 Double-click `build.bat` or run in Command Prompt:
 ```cmd
-cd C:\Users\NEHA\.gemini\antigravity\scratch\smartink_tags
+cd C:\path\to\SmartInk-Tags-CMYK-Optimization
 build.bat
 ```
 
 ### Option B: MinGW GCC Command Line
 ```powershell
-gcc -Wall -Wextra -O2 -Iinclude main.c dashboard.c optimization.c color_conversion.c ml_classifier.c rl_optimizer.c sim3d.c -o smartink_tags.exe -Llib -lfreeglut -lopengl32 -lglu32 -lm
+gcc -Wall -Wextra -O2 -Iinclude src\main.c src\dashboard.c src\navigation.c src\printer_input.c src\optimization.c src\color_conversion.c src\ml_classifier.c src\rl_optimizer.c src\sim3d.c -o smartink_tags.exe -Llib -lfreeglut -lopengl32 -lglu32 -lm
 .\smartink_tags.exe
 ```
 
 ### Option C: Run Automated Verification Tests
 ```powershell
-gcc -Wall -Wextra -O2 -Iinclude test_optimization.c optimization.c color_conversion.c -o test_optimization.exe
-.\test_optimization.exe
-
-gcc -Wall -Wextra -O2 -Iinclude test_ml_rl.c ml_classifier.c rl_optimizer.c color_conversion.c -o test_ml_rl.exe -lm
-.\test_ml_rl.exe
+mingw32-make test
 ```
 
 ### Option D: Batch Capture All 14 OpenGL Screenshots
@@ -98,16 +88,18 @@ gcc -Wall -Wextra -O2 -Iinclude test_ml_rl.c ml_classifier.c rl_optimizer.c colo
 | **`[1]` – `[9]`, `[0]`** | Jump to Screens 1–10 (Original Project Views) |
 | **`[F1]` – `[F4]`** | Jump to Screens 11–14 (`11. ML`, `12. 3D`, `13. RL`, `14. Comp`) |
 | **Top Tab Bar** | Click any of the 14 tabs directly |
+| **Back / Home buttons** | Back returns to the previous screen; Home returns to the dashboard |
 | **`[N]` / `[P]`** | Next / Previous Screen |
 | **`[M]`** | Return to Main Menu |
-| **`[Space]`** | Play / Pause 3D Printer Animation (on Screen 12) |
-| **Mouse Left-Drag (3D)** | Orbit / Rotate 3D Printer Camera |
+| **`[Esc]` / `[Backspace]`** | Back; Backspace deletes typed RGB input while an RGB field is active |
+| **Mouse Left-Drag (3D viewport)** | Orbit / Rotate 3D Printer Camera |
 | **Mouse Wheel / Right-Drag / `+` `-`** | Zoom 3D Camera In / Out |
-| **Arrow Keys (3D)** | Rotate 3D Camera via Keyboard |
+| **3D RGB controls** | Choose a preset, drag RGB sliders, or click a channel, type `0-255`, and press Enter |
+| **3D print controls** | Choose Baseline/RL mode and speed; click Start, Pause, or Reset; Space toggles start/pause |
 | **`[T]`** | Retrain Q-Learning RL Agent (800 episodes) |
 | **`[C]`** | Capture all 14 OpenGL screens as `.bmp` images |
-| **`[R]`** | Reset to default Medium Blue (50% OFF) tag |
-| **`[Q]` / `[ESC]`** | Exit application |
+| **`[R]`** | Select the Medium Blue (50% OFF) preset |
+| **`[Q]`** | Exit application |
 
 ---
 
@@ -117,3 +109,5 @@ gcc -Wall -Wextra -O2 -Iinclude test_ml_rl.c ml_classifier.c rl_optimizer.c colo
 - **KNN Classifier (`K = 5`):** `88.33%` (`106 / 120`) accuracy on unseen synthetic test samples across 10 classes; Light/Medium/Dark Blue all classify as `Blue`.
 - **Q-Learning Agent (`800` episodes):** Average episode reward improved from `-12.84` (early exploration) to `+9.30` (converged policy), saving `26.96%` (Light Blue), `27.88%` (Medium Blue), and `35.13%` (Dark Blue) ink while maintaining `98.5%–100.0%` colour accuracy.
 - **Note on Models:** The KNN dataset is a documented synthetic dataset generated across RGB/HSV regions with noise, and the RL environment models subtractive optical ink equivalence mathematically rather than measuring physical press prints.
+- **Responsive layout:** The UI keeps its design aspect ratio and scales uniformly, centering the content when the resized window has a different aspect ratio.
+- **Calculation stability:** UI and printer controls do not modify the existing optimization, KNN, or Q-learning calculation implementations.

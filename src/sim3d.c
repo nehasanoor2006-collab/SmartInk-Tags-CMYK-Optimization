@@ -529,9 +529,10 @@ void sim3d_init(Sim3DState *sim) {
     sim->camPitch = 28.0f;
     sim->camDist = 5.4f;
     sim->camTargetY = 0.85f;
-    sim->isPlaying = 1;
+    sim->isPlaying = 0;
     sim->useRLMode = 1;
-    sim->printProgress = 0.68f; /* Start mid-print so tag + spray are visible immediately */
+    sim->printSpeed = 1.0f;
+    sim->printProgress = 0.0f;
     sim->headPhase = 0.4f;
     sim->rollerAngle = 0.0f;
 }
@@ -540,13 +541,18 @@ void sim3d_update(Sim3DState *sim, float dt) {
     if (!sim->isPlaying) return;
     if (dt <= 0.0f || dt > 0.1f) dt = 0.016f;
 
-    sim->animTime += dt;
-    sim->headPhase += dt * 4.2f;
-    sim->rollerAngle = fmodf(sim->rollerAngle + dt * 55.0f, 360.0f);
+    float speed = sim->printSpeed;
+    if (speed < 0.25f) speed = 0.25f;
+    if (speed > 2.0f) speed = 2.0f;
+    float scaledDt = dt * speed;
+    sim->animTime += scaledDt;
+    sim->headPhase += scaledDt * 4.2f;
+    sim->rollerAngle = fmodf(sim->rollerAngle + scaledDt * 55.0f, 360.0f);
 
-    sim->printProgress += dt * 0.10f;
-    if (sim->printProgress > 1.0f) {
-        sim->printProgress = 0.02f;
+    sim->printProgress += scaledDt * 0.10f;
+    if (sim->printProgress >= 1.0f) {
+        sim->printProgress = 1.0f;
+        sim->isPlaying = 0;
     }
 }
 
@@ -583,22 +589,45 @@ void sim3d_zoom(Sim3DState *sim, float delta) {
     if (sim->camDist > 11.0f) sim->camDist = 11.0f;
 }
 
-void sim3d_restart_print(Sim3DState *sim) {
-    sim->printProgress = 0.02f;
+void sim3d_start_print(Sim3DState *sim) {
+    if (sim->printProgress >= 1.0f) {
+        sim->printProgress = 0.0f;
+    }
     sim->isPlaying = 1;
+}
+
+void sim3d_pause_print(Sim3DState *sim) {
+    sim->isPlaying = 0;
+}
+
+void sim3d_reset_print(Sim3DState *sim) {
+    sim->printProgress = 0.0f;
+    sim->headPhase = 0.0f;
+    sim->rollerAngle = 0.0f;
+    sim->animTime = 0.0f;
+    sim->isPlaying = 0;
+}
+
+void sim3d_restart_print(Sim3DState *sim) {
+    sim3d_reset_print(sim);
+    sim3d_start_print(sim);
 }
 
 void sim3d_render(Sim3DState *sim,
                   RGBColor targetRGB,
                   const MLPredictionResult *mlPred,
-                  const RLInferenceResult *rlRes) {
+                  const RLInferenceResult *rlRes,
+                  int viewportX,
+                  int viewportY,
+                  int viewportHeight,
+                  float scale) {
     (void)mlPred;
 
-    /* Convert top-left screen coordinates to OpenGL bottom-left viewport coordinates */
-    int vpX = SIM3D_VIEW_X;
-    int vpY = 780 - (SIM3D_VIEW_Y + SIM3D_VIEW_H); /* 780 = WINDOW_HEIGHT */
-    int vpW = SIM3D_VIEW_W;
-    int vpH = SIM3D_VIEW_H;
+    int vpX = viewportX + (int)lroundf((float)SIM3D_VIEW_X * scale);
+    int vpY = viewportY + viewportHeight -
+              (int)lroundf((float)(SIM3D_VIEW_Y + SIM3D_VIEW_H) * scale);
+    int vpW = (int)lroundf((float)SIM3D_VIEW_W * scale);
+    int vpH = (int)lroundf((float)SIM3D_VIEW_H * scale);
 
     glViewport(vpX, vpY, vpW, vpH);
     glScissor(vpX, vpY, vpW, vpH);

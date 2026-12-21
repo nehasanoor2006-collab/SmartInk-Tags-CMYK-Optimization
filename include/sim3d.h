@@ -17,7 +17,7 @@
 #define SIM3D_VIEW_X 22
 #define SIM3D_VIEW_Y 92
 #define SIM3D_VIEW_W 856
-#define SIM3D_VIEW_H 668
+#define SIM3D_VIEW_H 628
 
 typedef struct {
     /* Orbit camera parameters */
@@ -34,6 +34,7 @@ typedef struct {
     /* Printing animation state */
     int isPlaying;       /* 1: animating, 0: paused */
     int useRLMode;       /* 1: RL-Optimized CMYK cartridges, 0: Baseline CMY */
+    float printSpeed;    /* Animation speed multiplier */
     float printProgress; /* [0.0 .. 1.0] sweep progress across tag */
     float headPhase;     /* Continuous phase for X-axis carriage sweep */
     float rollerAngle;   /* Cumulative roller rotation in degrees */
@@ -54,11 +55,18 @@ void sim3d_update(Sim3DState *sim, float dt);
 void sim3d_render(Sim3DState *sim,
                   RGBColor targetRGB,
                   const MLPredictionResult *mlPred,
-                  const RLInferenceResult *rlRes);
+                  const RLInferenceResult *rlRes,
+                  int viewportX,
+                  int viewportY,
+                  int viewportHeight,
+                  float scale);
 
 /* Camera & simulation helpers */
 void sim3d_set_preset_view(Sim3DState *sim, int presetId);
 void sim3d_zoom(Sim3DState *sim, float delta);
+void sim3d_start_print(Sim3DState *sim);
+void sim3d_pause_print(Sim3DState *sim);
+void sim3d_reset_print(Sim3DState *sim);
 void sim3d_restart_print(Sim3DState *sim);
 
 #endif /* SIM3D_H */

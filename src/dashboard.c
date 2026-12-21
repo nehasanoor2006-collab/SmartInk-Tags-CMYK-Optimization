@@ -5,6 +5,7 @@
  */
 
 #include "dashboard.h"
+#include "printer_input.h"
 #include <GL/freeglut.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,40 @@
 #endif
 
 AppState g_appState;
+static int s_windowWidth = WINDOW_WIDTH;
+static int s_windowHeight = WINDOW_HEIGHT;
+static int s_viewportX = 0;
+static int s_viewportY = 0;
+static int s_viewportWidth = WINDOW_WIDTH;
+static int s_viewportHeight = WINDOW_HEIGHT;
+static float s_layoutScale = 1.0f;
+
+void dashboard_reshape(int width, int height) {
+    if (width <= 0) width = 1;
+    if (height <= 0) height = 1;
+
+    s_windowWidth = width;
+    s_windowHeight = height;
+    s_layoutScale = fminf((float)width / (float)WINDOW_WIDTH,
+                          (float)height / (float)WINDOW_HEIGHT);
+    s_viewportWidth = (int)lroundf((float)WINDOW_WIDTH * s_layoutScale);
+    s_viewportHeight = (int)lroundf((float)WINDOW_HEIGHT * s_layoutScale);
+    s_viewportX = (width - s_viewportWidth) / 2;
+    s_viewportY = (height - s_viewportHeight) / 2;
+    glutPostRedisplay();
+}
+
+static int to_design_coordinates(int *x, int *y) {
+    int topOffset = s_windowHeight - s_viewportY - s_viewportHeight;
+    if (*x < s_viewportX || *x >= s_viewportX + s_viewportWidth ||
+        *y < topOffset || *y >= topOffset + s_viewportHeight) {
+        return 0;
+    }
+
+    *x = (int)(((float)(*x - s_viewportX)) / s_layoutScale);
+    *y = (int)(((float)(*y - topOffset)) / s_layoutScale);
+    return 1;
+}
 
 /* -------------------------------------------------------------
  * Low-Level OpenGL 2D Drawing Utilities
@@ -126,6 +161,8 @@ static void draw_panel(float x, float y, float w, float h, const char *title) {
 
 /* Save the current OpenGL buffer to an uncompressed 24-bit BMP file */
 static void save_frame_bmp(const char *filename, int w, int h) {
+    w = s_windowWidth;
+    h = s_windowHeight;
     int rowPadded = (w * 3 + 3) & (~3);
     int imageSize = rowPadded * h;
     int fileSize = 54 + imageSize;
@@ -209,6 +246,7 @@ void select_preset_tag(int tagIndex) {
     g_appState.currentRGB = make_rgb_from_255(g_appState.r255, g_appState.g255, g_appState.b255);
     g_appState.summary = calculate_ink_optimization(g_appState.currentRGB, g_appState.selectedPreset);
     refresh_ai_pipeline();
+    g_appState.printerInputMessage[0] = '\0';
     glutPostRedisplay();
 }
 
@@ -224,20 +262,81 @@ void update_custom_rgb(int r, int g, int b) {
     g_appState.currentRGB = make_rgb_from_255(r, g, b);
     g_appState.summary = calculate_ink_optimization(g_appState.currentRGB, PRESET_TAG_CUSTOM);
     refresh_ai_pipeline();
+    g_appState.printerInputMessage[0] = '\0';
+    glutPostRedisplay();
+}
+
+static int rgb_value_for_field(int field) {
+    if (field == 0) return g_appState.r255;
+    if (field == 1) return g_appState.g255;
+    return g_appState.b255;
+}
+
+static void begin_rgb_input(int field) {
+    g_appState.activeRgbField = field;
+    g_appState.textFieldActive = 1;
+    g_appState.rgbInputLength = 0;
+    g_appState.rgbInputBuffer[0] = '\0';
+    g_appState.printerInputMessage[0] = '\0';
+}
+
+static void commit_rgb_input(void) {
+    int value;
+    if (!parse_rgb_value(g_appState.rgbInputBuffer, &value)) {
+        snprintf(g_appState.printerInputMessage, sizeof(g_appState.printerInputMessage),
+                 "Invalid RGB: enter a value from 0 to 255.");
+        glutPostRedisplay();
+        return;
+    }
+
+    if (g_appState.activeRgbField == 0) {
+        update_custom_rgb(value, g_appState.g255, g_appState.b255);
+    } else if (g_appState.activeRgbField == 1) {
+        update_custom_rgb(g_appState.r255, value, g_appState.b255);
+    } else {
+        update_custom_rgb(g_appState.r255, g_appState.g255, value);
+    }
+    g_appState.activeRgbField = -1;
+    g_appState.textFieldActive = 0;
+}
+
+static void set_printer_speed_from_x(int x) {
+    float hudX = SIM3D_VIEW_X + SIM3D_VIEW_W + 16.0f;
+    float hudW = WINDOW_WIDTH - hudX - 20.0f;
+    float sliderX = hudX + 14.0f;
+    float sliderW = hudW - 72.0f;
+    float cx = (float)x;
+    if (cx < sliderX) cx = sliderX;
+    if (cx > sliderX + sliderW) cx = sliderX + sliderW;
+    g_appState.sim3d.printSpeed = 0.25f + ((cx - sliderX) / sliderW) * 1.75f;
     glutPostRedisplay();
 }
 
 void switch_screen(int screenIndex) {
-    if (screenIndex >= 0 && screenIndex < NUM_SCREENS) {
-        g_appState.currentScreen = screenIndex;
+    if (navigation_to(&g_appState.navigation, screenIndex, NUM_SCREENS)) {
+        g_appState.currentScreen = g_appState.navigation.currentScreen;
+        g_appState.activeRgbField = -1;
+        g_appState.textFieldActive = 0;
+        g_appState.isDraggingSlider = -1;
+        glutPostRedisplay();
+    }
+}
+
+static void go_back(void) {
+    if (navigation_back(&g_appState.navigation, SCREEN_MAIN_MENU)) {
+        g_appState.currentScreen = g_appState.navigation.currentScreen;
+        g_appState.activeRgbField = -1;
+        g_appState.textFieldActive = 0;
+        g_appState.isDraggingSlider = -1;
         glutPostRedisplay();
     }
 }
 
 void update_dashboard_animation(float dt) {
     if (g_appState.currentScreen == SCREEN_3D_SIMULATION) {
+        int wasPlaying = g_appState.sim3d.isPlaying;
         sim3d_update(&g_appState.sim3d, dt);
-        if (g_appState.sim3d.isPlaying) {
+        if (wasPlaying) {
             glutPostRedisplay();
         }
     }
@@ -245,8 +344,12 @@ void update_dashboard_animation(float dt) {
 
 void init_dashboard(void) {
     g_appState.currentScreen = SCREEN_MAIN_MENU;
+    navigation_init(&g_appState.navigation, SCREEN_MAIN_MENU);
     g_appState.isDraggingSlider = -1;
     g_appState.isCapturingAll = 0;
+    g_appState.textFieldActive = 0;
+    g_appState.hoveredDashboardCard = -1;
+    g_appState.activeRgbField = -1;
 
     /* Initialize ML (KNN), RL (Q-Learning), and 3D Printer subsystems */
     ml_init_classifier(&g_appState.mlModel, 5);
@@ -272,8 +375,18 @@ static void draw_top_nav_bar(void) {
     draw_rect(0, 47.0f, WINDOW_WIDTH, 1.0f, 0.22f, 0.30f, 0.45f);
 
     /* Project title and subtitle */
-    draw_text(20.0f, 26.0f, "SmartInk Tags", GLUT_BITMAP_HELVETICA_18, 0.98f, 0.98f, 1.00f);
-    draw_text(160.0f, 26.0f, "|  CMYK Optimization + ML + 3D + RL", GLUT_BITMAP_HELVETICA_12, 0.65f, 0.75f, 0.88f);
+    if (g_appState.currentScreen != SCREEN_MAIN_MENU) {
+        draw_rounded_rect(12.0f, 9.0f, 54.0f, 29.0f, 5.0f, 0.20f, 0.28f, 0.40f);
+        draw_rect_outline(12.0f, 9.0f, 54.0f, 29.0f, 0.36f, 0.48f, 0.65f, 1.0f);
+        draw_text(21.0f, 28.0f, "Back", GLUT_BITMAP_HELVETICA_10, 0.96f, 0.98f, 1.0f);
+        draw_rounded_rect(70.0f, 9.0f, 58.0f, 29.0f, 5.0f, 0.18f, 0.42f, 0.34f);
+        draw_rect_outline(70.0f, 9.0f, 58.0f, 29.0f, 0.30f, 0.72f, 0.55f, 1.0f);
+        draw_text(80.0f, 28.0f, "Home", GLUT_BITMAP_HELVETICA_10, 0.96f, 0.98f, 1.0f);
+    }
+    draw_text(g_appState.currentScreen == SCREEN_MAIN_MENU ? 20.0f : 142.0f,
+              26.0f, "SmartInk Tags", GLUT_BITMAP_HELVETICA_18, 0.98f, 0.98f, 1.00f);
+    draw_text(g_appState.currentScreen == SCREEN_MAIN_MENU ? 160.0f : 282.0f,
+              26.0f, "|  CMYK Optimization + ML + 3D + RL", GLUT_BITMAP_HELVETICA_12, 0.65f, 0.75f, 0.88f);
 
     /* Active Mode + Live ML/RL Status Pill */
     char modeStr[96];
@@ -339,133 +452,112 @@ static void draw_top_nav_bar(void) {
 }
 
 /* -------------------------------------------------------------
- * Screen 1: Main Menu Landing Screen
+ * Screen 1: Feature Dashboard
  * ------------------------------------------------------------- */
 
+typedef struct {
+    int screen;
+    const char *title;
+    const char *description;
+} DashboardFeature;
+
+static const DashboardFeature s_dashboardFeatures[] = {
+    { SCREEN_TAG_DESCRIPTION, "Tag overview", "Printing context and colour-reduction goals" },
+    { SCREEN_TAG_SELECTION, "Discount tags", "Choose a 25%, 50%, or 75% blue tag" },
+    { SCREEN_RGB_CUSTOMIZATION, "RGB colour studio", "Create and preview a custom colour" },
+    { SCREEN_COLOR_CONVERSION, "Colour conversion", "Inspect RGB, CMY, and CMYK values" },
+    { SCREEN_QR_CODE, "QR tag preview", "View the generated tag and code artwork" },
+    { SCREEN_INK_OPTIMIZATION, "Ink methods", "Compare Baseline, UCR, GCR, and Optimized" },
+    { SCREEN_COMPARISON_GRAPH, "Ink comparison", "Chart total ink and estimated savings" },
+    { SCREEN_COST_EFFICIENCY, "Cost estimate", "Compare modelled printing costs" },
+    { SCREEN_FINAL_OUTPUT, "Output summary", "Review the combined tag dashboard" },
+    { SCREEN_ML_CLASSIFICATION, "Colour classifier", "Explore KNN predictions and test metrics" },
+    { SCREEN_RL_OPTIMIZATION, "Q-learning", "Inspect the learned ink-adjustment policy" },
+    { SCREEN_ML_RL_COMPARISON, "ML + RL pipeline", "Compare classification and optimization" },
+    { SCREEN_3D_SIMULATION, "3D printer", "Preview and control the print simulation" }
+};
+
+static const char *s_dashboardGroupNames[4] = {
+    "Tags and Colour", "Ink Optimization", "ML and RL", "3D Printer"
+};
+
+static const int s_dashboardGroupStarts[4] = { 0, 5, 9, 12 };
+static const int s_dashboardGroupCounts[4] = { 5, 4, 3, 1 };
+
+static int dashboard_card_bounds(int featureIndex, float *x, float *y, float *w, float *h) {
+    if (featureIndex < 0 ||
+        featureIndex >= (int)(sizeof(s_dashboardFeatures) / sizeof(s_dashboardFeatures[0]))) {
+        return 0;
+    }
+
+    int group = 0;
+    while (group < 3 && featureIndex >= s_dashboardGroupStarts[group + 1]) {
+        group++;
+    }
+
+    int localIndex = featureIndex - s_dashboardGroupStarts[group];
+    int col = localIndex % 2;
+    int row = localIndex / 2;
+    float panelX = (group % 2 == 0) ? 25.0f : 620.0f;
+    float panelY = (group < 2) ? 95.0f : 405.0f;
+    float panelW = 575.0f;
+    float cardW = (panelW - 44.0f) * 0.5f;
+
+    *x = panelX + 16.0f + col * (cardW + 12.0f);
+    *y = panelY + 48.0f + row * 74.0f;
+    *w = cardW;
+    *h = 64.0f;
+    return 1;
+}
+
+static int dashboard_feature_at(int x, int y) {
+    int i;
+    for (i = 0; i < (int)(sizeof(s_dashboardFeatures) / sizeof(s_dashboardFeatures[0])); i++) {
+        float cx, cy, cw, ch;
+        dashboard_card_bounds(i, &cx, &cy, &cw, &ch);
+        if ((float)x >= cx && (float)x <= cx + cw &&
+            (float)y >= cy && (float)y <= cy + ch) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void draw_screen_main_menu(void) {
-    float contentY = 90.0f;
+    int featureIndex;
+    for (int group = 0; group < 4; group++) {
+        float panelX = (group % 2 == 0) ? 25.0f : 620.0f;
+        float panelY = (group < 2) ? 95.0f : 405.0f;
+        float panelW = 575.0f;
+        float panelH = 294.0f;
 
-    /* Hero Banner */
-    draw_panel(30.0f, contentY, WINDOW_WIDTH - 60.0f, 102.0f, "SmartInk Tags Project Overview & Integrated ML / 3D / RL Navigation");
-    draw_text(50.0f, contentY + 54.0f, "SmartInk Tags: CMY/CMYK Ink Optimization with KNN, OpenGL 3D Printer & Q-Learning",
-              GLUT_BITMAP_HELVETICA_18, 0.95f, 0.98f, 1.0f);
-    draw_text(50.0f, contentY + 78.0f,
-              "Pure C + OpenGL FreeGLUT application integrating Supervised ML Colour Classification, Interactive 3D Simulation, and RL Ink Optimization.",
-              GLUT_BITMAP_HELVETICA_12, 0.75f, 0.82f, 0.92f);
+        draw_panel(panelX, panelY, panelW, panelH, s_dashboardGroupNames[group]);
+        for (featureIndex = s_dashboardGroupStarts[group];
+             featureIndex < s_dashboardGroupStarts[group] + s_dashboardGroupCounts[group];
+             featureIndex++) {
+            float cardX, cardY, cardW, cardH;
+            int hovered = (g_appState.hoveredDashboardCard == featureIndex);
+            dashboard_card_bounds(featureIndex, &cardX, &cardY, &cardW, &cardH);
 
-    /* Rows 1-3: Original 9 Module Tiles (Screens 2..10) */
-    float gridY = contentY + 114.0f;
-    float cardW = 372.0f;
-    float cardH = 112.0f;
-    float gapX = 22.0f;
-    float gapY = 12.0f;
+            draw_rounded_rect(cardX, cardY, cardW, cardH, 7.0f,
+                              hovered ? 0.20f : 0.14f,
+                              hovered ? 0.28f : 0.18f,
+                              hovered ? 0.38f : 0.25f);
+            draw_rect_outline(cardX, cardY, cardW, cardH,
+                              hovered ? 0.38f : 0.24f,
+                              hovered ? 0.78f : 0.32f,
+                              hovered ? 0.98f : 0.44f,
+                              hovered ? 2.0f : 1.0f);
 
-    const char *tileTitles[9] = {
-        "2. Tag Description",
-        "3. Discount Tag Selection",
-        "4. RGB Colour Studio",
-        "5. Colour Conversion Results",
-        "6. Ink Optimization Results",
-        "7. Ink Comparison Graph",
-        "8. QR Code Generation",
-        "9. Cost Efficiency Comparison",
-        "10. Master Dashboard Output"
-    };
-
-    const char *tileSub[9] = {
-        "Retail background, ink usage problem, & 3 blue shades",
-        "Interactive 25%, 50%, and 75% OFF discount tag cards",
-        "Real-time R, G, B sliders with live color swatch",
-        "Subtractive math: RGB to CMY and neutral K extraction",
-        "Baseline, UCR, GCR, and Optimized CMYK comparison",
-        "Full-scale graphical bar chart with percentage savings",
-        "Procedural 2D matrix barcode with tag metadata",
-        "Production economics & dollar savings for 100k tags",
-        "Complete unified multi-panel dashboard display"
-    };
-
-    int targetScreens[9] = {
-        SCREEN_TAG_DESCRIPTION,
-        SCREEN_TAG_SELECTION,
-        SCREEN_RGB_CUSTOMIZATION,
-        SCREEN_COLOR_CONVERSION,
-        SCREEN_INK_OPTIMIZATION,
-        SCREEN_COMPARISON_GRAPH,
-        SCREEN_QR_CODE,
-        SCREEN_COST_EFFICIENCY,
-        SCREEN_FINAL_OUTPUT
-    };
-
-    for (int row = 0; row < 3; row++) {
-        for (int col = 0; col < 3; col++) {
-            int idx = row * 3 + col;
-            float cx = 30.0f + col * (cardW + gapX);
-            float cy = gridY + row * (cardH + gapY);
-
-            draw_rounded_rect(cx, cy, cardW, cardH, 6.0f, 0.14f, 0.18f, 0.25f);
-            draw_rect_outline(cx, cy, cardW, cardH, 0.24f, 0.32f, 0.44f, 1.0f);
-
-            char badge[8];
-            snprintf(badge, sizeof(badge), "[%d]", targetScreens[idx] + 1);
-            draw_rounded_rect(cx + 12.0f, cy + 12.0f, 32.0f, 20.0f, 4.0f, 0.22f, 0.35f, 0.55f);
-            draw_text(cx + 17.0f, cy + 26.0f, badge, GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
-
-            draw_text(cx + 52.0f, cy + 26.0f, tileTitles[idx], GLUT_BITMAP_HELVETICA_12, 0.95f, 0.95f, 0.98f);
-            draw_text(cx + 12.0f, cy + 52.0f, tileSub[idx], GLUT_BITMAP_HELVETICA_10, 0.65f, 0.72f, 0.82f);
-
-            draw_rounded_rect(cx + 12.0f, cy + 74.0f, cardW - 24.0f, 26.0f, 4.0f, 0.18f, 0.24f, 0.34f);
-            draw_text(cx + cardW * 0.5f - 40.0f, cy + 91.0f, "OPEN SCREEN ->", GLUT_BITMAP_HELVETICA_10, 0.40f, 0.85f, 0.95f);
+            draw_text(cardX + 13.0f, cardY + 25.0f,
+                      s_dashboardFeatures[featureIndex].title,
+                      GLUT_BITMAP_HELVETICA_12, 0.96f, 0.98f, 1.0f);
+            draw_text(cardX + 13.0f, cardY + 47.0f,
+                      s_dashboardFeatures[featureIndex].description,
+                      GLUT_BITMAP_HELVETICA_10, 0.70f, 0.80f, 0.90f);
         }
     }
 
-    /* Row 4: 4 Integrated ML, 3D & RL Cards (Screens 11..14) */
-    float aiRowY = gridY + 3 * (cardH + gapY) + 4.0f;
-    float aiCardW = 275.0f;
-    float aiCardH = 128.0f;
-    float aiGapX = 16.6f;
-
-    const char *aiTitles[4] = {
-        "11. ML Classifier (KNN)",
-        "12. 3D Printer Sim",
-        "13. RL Q-Learning",
-        "14. ML+RL Comparison"
-    };
-    const char *aiSub1[4] = {
-        "RGB + HSV feature extraction",
-        "Interactive 3D OpenGL printer",
-        "Epsilon-greedy MDP training",
-        "Full end-to-end pipeline"
-    };
-    const char *aiSub2[4] = {
-        "Accuracy & 10x10 Confusion Matrix",
-        "Orbit, zoom, print head & ink",
-        "Reward curves & saved Q-table",
-        "Before-vs-after ink & accuracy"
-    };
-    const char *aiKeys[4] = { "F1", "F2", "F3", "F4" };
-
-    for (int i = 0; i < 4; i++) {
-        float cx = 30.0f + i * (aiCardW + aiGapX);
-        draw_rounded_rect(cx, aiRowY, aiCardW, aiCardH, 6.0f, 0.12f, 0.21f, 0.26f);
-        draw_rect_outline(cx, aiRowY, aiCardW, aiCardH, 0.25f, 0.75f, 0.70f, 1.3f);
-
-        draw_rounded_rect(cx + 12.0f, aiRowY + 12.0f, 34.0f, 20.0f, 4.0f, 0.18f, 0.52f, 0.45f);
-        draw_text(cx + 21.0f, aiRowY + 26.0f, aiKeys[i], GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
-
-        draw_text(cx + 54.0f, aiRowY + 26.0f, aiTitles[i], GLUT_BITMAP_HELVETICA_12, 0.95f, 1.0f, 0.98f);
-        draw_text(cx + 12.0f, aiRowY + 52.0f, aiSub1[i], GLUT_BITMAP_HELVETICA_10, 0.78f, 0.92f, 0.90f);
-        draw_text(cx + 12.0f, aiRowY + 69.0f, aiSub2[i], GLUT_BITMAP_HELVETICA_10, 0.65f, 0.80f, 0.82f);
-
-        draw_rounded_rect(cx + 12.0f, aiRowY + 90.0f, aiCardW - 24.0f, 26.0f, 4.0f, 0.16f, 0.40f, 0.38f);
-        draw_text(cx + aiCardW * 0.5f - 45.0f, aiRowY + 107.0f, "LAUNCH MODULE ->", GLUT_BITMAP_HELVETICA_10, 0.85f, 1.0f, 0.95f);
-    }
-
-    /* Bottom Quick Instructions */
-    float footerY = WINDOW_HEIGHT - 34.0f;
-    draw_rect(0, footerY, WINDOW_WIDTH, 34.0f, 0.10f, 0.12f, 0.17f);
-    draw_text(25.0f, footerY + 21.0f,
-              "Keys: [1-9, 0] Screens 1-10  |  [F1-F4] ML, 3D, RL, Comp  |  [N/P] Next/Prev  |  [C] Capture All 14 Screens  |  [Q] Exit",
-              GLUT_BITMAP_HELVETICA_10, 0.65f, 0.78f, 0.88f);
 }
 
 /* -------------------------------------------------------------
@@ -1849,122 +1941,186 @@ static void draw_screen_ml_classification(void) {
  * ------------------------------------------------------------- */
 
 static void draw_screen_3d_simulation(void) {
-    /* 1. Border around 3D OpenGL Viewport */
     draw_rect_outline(SIM3D_VIEW_X - 2.0f, SIM3D_VIEW_Y - 2.0f,
                       SIM3D_VIEW_W + 4.0f, SIM3D_VIEW_H + 4.0f,
                       0.28f, 0.48f, 0.78f, 1.5f);
-
-    /* Top-left overlay label inside 3D border */
-    draw_rounded_rect(SIM3D_VIEW_X + 10.0f, SIM3D_VIEW_Y + 10.0f, 385.0f, 26.0f, 4.0f, 0.10f, 0.13f, 0.19f);
+    draw_rounded_rect(SIM3D_VIEW_X + 10.0f, SIM3D_VIEW_Y + 10.0f,
+                      385.0f, 26.0f, 4.0f, 0.10f, 0.13f, 0.19f);
     draw_text(SIM3D_VIEW_X + 20.0f, SIM3D_VIEW_Y + 27.0f,
-              "3D SmartInk Printer | Left-Drag: Rotate | Wheel/Right-Drag: Zoom",
+              "3D SmartInk Printer | Drag: Rotate | Wheel/Right-Drag: Zoom",
               GLUT_BITMAP_HELVETICA_10, 0.85f, 0.92f, 1.0f);
 
-    /* 2. Right Control & Telemetry Sidebar */
     float hudX = SIM3D_VIEW_X + SIM3D_VIEW_W + 16.0f;
     float hudY = SIM3D_VIEW_Y - 2.0f;
     float hudW = WINDOW_WIDTH - hudX - 20.0f;
-    float hudH = SIM3D_VIEW_H + 4.0f;
-
-    draw_panel(hudX, hudY, hudW, hudH, "3D Printer Controls & Live AI Telemetry");
-
+    float hudH = (float)WINDOW_HEIGHT - hudY - 46.0f;
     char buf[96];
+    const float left = hudX + 14.0f;
+    const float buttonGap = 6.0f;
+    const float presetW = (hudW - 28.0f - 2.0f * buttonGap) / 3.0f;
 
-    /* Section A: Simulation Controls */
-    float sAY = hudY + 42.0f;
-    draw_text(hudX + 14.0f, sAY + 14.0f, "Simulation Controls:", GLUT_BITMAP_HELVETICA_12, 0.95f, 0.85f, 0.30f);
-
-    /* Play/Pause Button */
-    draw_rounded_rect(hudX + 14.0f, sAY + 24.0f, 134.0f, 28.0f, 4.0f,
-                      g_appState.sim3d.isPlaying ? 0.65f : 0.18f,
-                      g_appState.sim3d.isPlaying ? 0.35f : 0.55f,
-                      0.24f);
-    draw_text(hudX + 28.0f, sAY + 42.0f,
-              g_appState.sim3d.isPlaying ? "Pause [Space]" : "Play [Space]",
-              GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
-
-    /* Restart Button */
-    draw_rounded_rect(hudX + 158.0f, sAY + 24.0f, 134.0f, 28.0f, 4.0f, 0.22f, 0.30f, 0.44f);
-    draw_text(hudX + 184.0f, sAY + 42.0f, "Restart Print", GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
-
-    /* Toggle RL vs Baseline Mode */
-    draw_rounded_rect(hudX + 14.0f, sAY + 60.0f, hudW - 28.0f, 28.0f, 4.0f,
-                      g_appState.sim3d.useRLMode ? 0.16f : 0.35f,
-                      g_appState.sim3d.useRLMode ? 0.48f : 0.30f,
-                      g_appState.sim3d.useRLMode ? 0.36f : 0.50f);
-    draw_text(hudX + 28.0f, sAY + 78.0f,
-              g_appState.sim3d.useRLMode ? "Ink Mode: RL Q-Learning Optimized" : "Ink Mode: Baseline Unoptimized CMY",
-              GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
-
-    /* Print Progress Bar */
-    snprintf(buf, sizeof(buf), "Print Head Progress: %.0f%%", g_appState.sim3d.printProgress * 100.0f);
-    draw_text(hudX + 14.0f, sAY + 106.0f, buf, GLUT_BITMAP_HELVETICA_10, 0.82f, 0.88f, 0.96f);
-    draw_rounded_rect(hudX + 14.0f, sAY + 114.0f, hudW - 28.0f, 12.0f, 4.0f, 0.08f, 0.10f, 0.15f);
-    draw_rounded_rect(hudX + 14.0f, sAY + 114.0f, (hudW - 28.0f) * g_appState.sim3d.printProgress, 12.0f, 4.0f, 0.25f, 0.85f, 0.50f);
-
-    /* Section B: Camera Controls */
-    float sBY = hudY + 186.0f;
-    draw_text(hudX + 14.0f, sBY + 14.0f, "Camera Angle & Zoom:", GLUT_BITMAP_HELVETICA_12, 0.95f, 0.85f, 0.30f);
-
-    const char *camNames[4] = { "Iso", "Front", "Top", "Side" };
-    for (int i = 0; i < 4; i++) {
-        float bx = hudX + 14.0f + i * 70.0f;
-        draw_rounded_rect(bx, sBY + 24.0f, 64.0f, 26.0f, 4.0f, 0.20f, 0.26f, 0.38f);
-        draw_text(bx + 16.0f, sBY + 41.0f, camNames[i], GLUT_BITMAP_HELVETICA_10, 0.95f, 0.95f, 1.0f);
+    draw_panel(hudX, hudY, hudW, hudH, "3D Printer Controls");
+    draw_text(left, hudY + 35.0f, "Preset", GLUT_BITMAP_HELVETICA_10, 0.95f, 0.85f, 0.30f);
+    const char *presetNames[3] = { "Light", "Medium", "Dark" };
+    for (int i = 0; i < 3; i++) {
+        float bx = left + i * (presetW + buttonGap);
+        int selected = g_appState.selectedPreset == i;
+        draw_rounded_rect(bx, hudY + 43.0f, presetW, 28.0f, 4.0f,
+                          selected ? 0.20f : 0.15f,
+                          selected ? 0.48f : 0.20f,
+                          selected ? 0.72f : 0.29f);
+        draw_text(bx + 12.0f, hudY + 61.0f, presetNames[i],
+                  GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
     }
 
-    draw_rounded_rect(hudX + 14.0f, sBY + 56.0f, 134.0f, 26.0f, 4.0f, 0.20f, 0.26f, 0.38f);
-    draw_text(hudX + 42.0f, sBY + 73.0f, "Zoom In (+)", GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
+    draw_text(left, hudY + 82.0f, "Color Preview and RGB (0-255)", GLUT_BITMAP_HELVETICA_10,
+              0.95f, 0.85f, 0.30f);
+    draw_rect(left, hudY + 90.0f, 48.0f, 32.0f,
+              g_appState.currentRGB.r, g_appState.currentRGB.g, g_appState.currentRGB.b);
+    draw_rect_outline(left, hudY + 90.0f, 48.0f, 32.0f, 0.80f, 0.86f, 0.95f, 1.0f);
 
-    draw_rounded_rect(hudX + 158.0f, sBY + 56.0f, 134.0f, 26.0f, 4.0f, 0.20f, 0.26f, 0.38f);
-    draw_text(hudX + 184.0f, sBY + 73.0f, "Zoom Out (-)", GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
+    const char *channelNames[3] = { "R", "G", "B" };
+    float fieldX[3] = { hudX + 75.0f, hudX + 144.0f, hudX + 213.0f };
+    for (int i = 0; i < 3; i++) {
+        draw_text(fieldX[i] + 3.0f, hudY + 86.0f, channelNames[i],
+                  GLUT_BITMAP_HELVETICA_10, 0.72f, 0.82f, 0.92f);
+        draw_rounded_rect(fieldX[i], hudY + 90.0f, 62.0f, 30.0f, 3.0f,
+                          g_appState.activeRgbField == i ? 0.19f : 0.10f,
+                          g_appState.activeRgbField == i ? 0.30f : 0.13f,
+                          g_appState.activeRgbField == i ? 0.43f : 0.19f);
+        draw_rect_outline(fieldX[i], hudY + 90.0f, 62.0f, 30.0f,
+                          g_appState.activeRgbField == i ? 0.35f : 0.28f,
+                          g_appState.activeRgbField == i ? 0.72f : 0.36f,
+                          g_appState.activeRgbField == i ? 0.98f : 0.50f, 1.0f);
+        if (g_appState.activeRgbField == i) {
+            draw_text(fieldX[i] + 8.0f, hudY + 110.0f,
+                      g_appState.rgbInputBuffer, GLUT_BITMAP_HELVETICA_10,
+                      1.0f, 1.0f, 1.0f);
+        } else {
+            snprintf(buf, sizeof(buf), "%d", rgb_value_for_field(i));
+            draw_text(fieldX[i] + 8.0f, hudY + 110.0f, buf,
+                      GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
+        }
+    }
 
-    /* Section C: Live ML + RL Output */
-    float sCY = hudY + 286.0f;
-    draw_rounded_rect(hudX + 12.0f, sCY, hudW - 24.0f, 204.0f, 6.0f, 0.10f, 0.13f, 0.19f);
-    draw_text(hudX + 22.0f, sCY + 22.0f, "Live ML & RL Printing Telemetry", GLUT_BITMAP_HELVETICA_12, 0.95f, 0.85f, 0.30f);
+    float sliderX = hudX + 38.0f;
+    float sliderW = hudW - 84.0f;
+    int channelValues[3] = { g_appState.r255, g_appState.g255, g_appState.b255 };
+    for (int i = 0; i < 3; i++) {
+        float sy = hudY + 135.0f + i * 24.0f;
+        draw_text(left + 2.0f, sy + 5.0f, channelNames[i],
+                  GLUT_BITMAP_HELVETICA_10, 0.82f, 0.88f, 0.96f);
+        draw_rounded_rect(sliderX, sy, sliderW, 9.0f, 4.0f, 0.08f, 0.10f, 0.15f);
+        float fillW = sliderW * (float)channelValues[i] / 255.0f;
+        draw_rounded_rect(sliderX, sy, fillW, 9.0f, 4.0f, 0.25f, 0.62f, 0.92f);
+        draw_rect(sliderX + fillW - 3.0f, sy - 3.0f, 6.0f, 15.0f,
+                  0.90f, 0.94f, 1.0f);
+    }
 
-    snprintf(buf, sizeof(buf), "ML Class:  %s (%.1f%% conf)",
-             g_appState.mlPrediction.predictedName, g_appState.mlPrediction.confidencePercent);
-    draw_text(hudX + 22.0f, sCY + 46.0f, buf, GLUT_BITMAP_HELVETICA_10, 0.45f, 0.90f, 0.98f);
+    draw_text(left, hudY + 210.0f,
+              g_appState.printerInputMessage[0] ? g_appState.printerInputMessage :
+              "Click RGB value, type digits, press Enter to apply.",
+              GLUT_BITMAP_HELVETICA_10,
+              g_appState.printerInputMessage[0] ? 1.0f : 0.66f,
+              g_appState.printerInputMessage[0] ? 0.38f : 0.76f,
+              g_appState.printerInputMessage[0] ? 0.34f : 0.86f);
 
-    CMYKColor activeC = g_appState.sim3d.useRLMode ? g_appState.rlResult.optimizedCMYK : g_appState.rlResult.initialCMYK;
-    snprintf(buf, sizeof(buf), "C:%.2f  M:%.2f  Y:%.2f  K:%.2f", activeC.c, activeC.m, activeC.y, activeC.k);
-    draw_text(hudX + 22.0f, sCY + 68.0f, buf, GLUT_BITMAP_HELVETICA_10, 0.92f, 0.94f, 0.98f);
+    draw_text(left, hudY + 234.0f, "Ink Mode", GLUT_BITMAP_HELVETICA_10,
+              0.95f, 0.85f, 0.30f);
+    float modeW = (hudW - 36.0f) / 2.0f;
+    draw_rounded_rect(left, hudY + 242.0f, modeW, 28.0f, 4.0f,
+                      g_appState.sim3d.useRLMode ? 0.12f : 0.17f,
+                      g_appState.sim3d.useRLMode ? 0.20f : 0.48f,
+                      g_appState.sim3d.useRLMode ? 0.29f : 0.55f);
+    draw_rounded_rect(left + modeW + 8.0f, hudY + 242.0f, modeW, 28.0f, 4.0f,
+                      g_appState.sim3d.useRLMode ? 0.15f : 0.12f,
+                      g_appState.sim3d.useRLMode ? 0.48f : 0.20f,
+                      g_appState.sim3d.useRLMode ? 0.30f : 0.29f);
+    draw_text(left + 13.0f, hudY + 260.0f, "Baseline",
+              GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
+    draw_text(left + modeW + 21.0f, hudY + 260.0f, "RL Optimized",
+              GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
 
-    snprintf(buf, sizeof(buf), "Baseline Ink:  %.4f units", g_appState.rlResult.initialInk);
-    draw_text(hudX + 22.0f, sCY + 92.0f, buf, GLUT_BITMAP_HELVETICA_10, 0.75f, 0.85f, 0.95f);
+    snprintf(buf, sizeof(buf), "Print Speed: %.2fx", g_appState.sim3d.printSpeed);
+    draw_text(left, hudY + 290.0f, buf, GLUT_BITMAP_HELVETICA_10,
+              0.82f, 0.88f, 0.96f);
+    float speedX = left;
+    float speedW = hudW - 72.0f;
+    float speedY = hudY + 299.0f;
+    draw_rounded_rect(speedX, speedY, speedW, 9.0f, 4.0f, 0.08f, 0.10f, 0.15f);
+    float speedFraction = (g_appState.sim3d.printSpeed - 0.25f) / 1.75f;
+    draw_rounded_rect(speedX, speedY, speedW * speedFraction, 9.0f, 4.0f,
+                      0.25f, 0.62f, 0.92f);
+    draw_rect(speedX + speedW * speedFraction - 3.0f, speedY - 3.0f,
+              6.0f, 15.0f, 0.90f, 0.94f, 1.0f);
 
-    snprintf(buf, sizeof(buf), "RL Optimized:  %.4f units", g_appState.rlResult.optimizedInk);
-    draw_text(hudX + 22.0f, sCY + 112.0f, buf, GLUT_BITMAP_HELVETICA_10, 0.40f, 0.95f, 0.55f);
-
-    snprintf(buf, sizeof(buf), "RL Ink Saved:  %.2f%%", g_appState.rlResult.inkSavedPercent);
-    draw_text(hudX + 22.0f, sCY + 136.0f, buf, GLUT_BITMAP_HELVETICA_12, 0.40f, 0.95f, 0.55f);
-
-    snprintf(buf, sizeof(buf), "Color Accuracy: %.2f%% | Quality: %.1f",
-             g_appState.rlResult.colorAccuracyPct, g_appState.rlResult.printQualityScore);
-    draw_text(hudX + 22.0f, sCY + 160.0f, buf, GLUT_BITMAP_HELVETICA_10, 0.95f, 0.85f, 0.35f);
-
-    draw_text(hudX + 22.0f, sCY + 184.0f, "Right rack shows 4 CMYK cartridges!", GLUT_BITMAP_HELVETICA_10, 0.65f, 0.75f, 0.85f);
-
-    /* Section D: Quick Tag Switcher Inside 3D View */
-    float sDY = hudY + 504.0f;
-    draw_text(hudX + 14.0f, sDY + 14.0f, "Switch Active 3D Tag Colour:", GLUT_BITMAP_HELVETICA_12, 0.95f, 0.85f, 0.30f);
-
-    const char *tagBtns[6] = { "25% L.Blue", "50% M.Blue", "75% D.Blue", "Red Tag", "Green Tag", "Yellow Tag" };
-    float tagBtnCols[6][3] = {
-        { 0.35f, 0.58f, 0.77f }, { 0.20f, 0.41f, 0.67f }, { 0.08f, 0.25f, 0.52f },
-        { 0.84f, 0.18f, 0.18f }, { 0.16f, 0.69f, 0.27f }, { 0.88f, 0.78f, 0.14f }
+    float actionY = hudY + 315.0f;
+    float actionW = (hudW - 34.0f) / 3.0f;
+    const char *actionNames[3] = { "Start", "Pause", "Reset" };
+    float actionColors[3][3] = {
+        { 0.16f, 0.48f, 0.32f },
+        { 0.25f, 0.34f, 0.48f },
+        { 0.52f, 0.24f, 0.22f }
     };
-    for (int i = 0; i < 6; i++) {
-        int col = i % 2;
-        int row = i / 2;
-        float bx = hudX + 14.0f + col * 142.0f;
-        float by = sDY + 26.0f + row * 38.0f;
-        draw_rounded_rect(bx, by, 134.0f, 30.0f, 4.0f, tagBtnCols[i][0], tagBtnCols[i][1], tagBtnCols[i][2]);
-        draw_rect_outline(bx, by, 134.0f, 30.0f, 0.85f, 0.90f, 0.98f, 1.0f);
-        draw_text(bx + 26.0f, by + 19.0f, tagBtns[i], GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
+    for (int i = 0; i < 3; i++) {
+        float bx = left + i * (actionW + 3.0f);
+        draw_rounded_rect(bx, actionY, actionW, 28.0f, 4.0f,
+                          actionColors[i][0], actionColors[i][1], actionColors[i][2]);
+        draw_text(bx + 13.0f, actionY + 18.0f, actionNames[i],
+                  GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
     }
+
+    snprintf(buf, sizeof(buf), "Print Progress: %.0f%%",
+             g_appState.sim3d.printProgress * 100.0f);
+    draw_text(left, hudY + 362.0f, buf, GLUT_BITMAP_HELVETICA_10,
+              0.82f, 0.88f, 0.96f);
+    draw_rounded_rect(left, hudY + 370.0f, hudW - 28.0f, 11.0f, 4.0f,
+                      0.08f, 0.10f, 0.15f);
+    draw_rounded_rect(left, hudY + 370.0f,
+                      (hudW - 28.0f) * g_appState.sim3d.printProgress, 11.0f,
+                      4.0f, 0.25f, 0.85f, 0.50f);
+
+    snprintf(buf, sizeof(buf), "ML: %s (%.0f%%)",
+             g_appState.mlPrediction.predictedName,
+             g_appState.mlPrediction.confidencePercent);
+    draw_text(left, hudY + 402.0f, buf, GLUT_BITMAP_HELVETICA_10,
+              0.45f, 0.90f, 0.98f);
+
+    CMYKColor activeC = g_appState.sim3d.useRLMode ?
+                        g_appState.rlResult.optimizedCMYK :
+                        g_appState.summary.baseline.cmyk;
+    snprintf(buf, sizeof(buf), "CMYK  C %.2f  M %.2f  Y %.2f  K %.2f",
+             activeC.c, activeC.m, activeC.y, activeC.k);
+    draw_text(left, hudY + 422.0f, buf, GLUT_BITMAP_HELVETICA_10,
+              0.92f, 0.94f, 0.98f);
+    snprintf(buf, sizeof(buf), "Baseline %.3f  |  RL saved %.1f%%",
+             g_appState.summary.baseline.totalInk,
+             g_appState.rlResult.inkSavedPercent);
+    draw_text(left, hudY + 442.0f, buf, GLUT_BITMAP_HELVETICA_10,
+              0.40f, 0.95f, 0.55f);
+
+    draw_text(left, hudY + 470.0f, "Camera Preset", GLUT_BITMAP_HELVETICA_10,
+              0.95f, 0.85f, 0.30f);
+    const char *camNames[4] = { "Iso", "Front", "Top", "Side" };
+    float cameraGap = 4.0f;
+    float cameraW = (hudW - 28.0f - 3.0f * cameraGap) / 4.0f;
+    for (int i = 0; i < 4; i++) {
+        float bx = left + i * (cameraW + cameraGap);
+        draw_rounded_rect(bx, hudY + 478.0f, cameraW, 26.0f, 4.0f,
+                          0.20f, 0.26f, 0.38f);
+        draw_text(bx + 10.0f, hudY + 495.0f, camNames[i],
+                  GLUT_BITMAP_HELVETICA_10, 0.95f, 0.95f, 1.0f);
+    }
+
+    float zoomY = hudY + 510.0f;
+    float zoomW = (hudW - 34.0f) / 2.0f;
+    draw_rounded_rect(left, zoomY, zoomW, 26.0f, 4.0f, 0.20f, 0.26f, 0.38f);
+    draw_text(left + 20.0f, zoomY + 17.0f, "Zoom In (+)",
+              GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
+    draw_rounded_rect(left + zoomW + 6.0f, zoomY, zoomW, 26.0f, 4.0f,
+                      0.20f, 0.26f, 0.38f);
+    draw_text(left + zoomW + 21.0f, zoomY + 17.0f, "Zoom Out (-)",
+              GLUT_BITMAP_HELVETICA_10, 1.0f, 1.0f, 1.0f);
 }
 
 /* -------------------------------------------------------------
@@ -2318,8 +2474,44 @@ static void draw_screen_ml_rl_comparison(void) {
  * Main Dashboard Render Function
  * ------------------------------------------------------------- */
 
+static void draw_screen_footer(void) {
+    static const char *screenHelp[NUM_SCREENS] = {
+        "Click a feature card to open it.",
+        "Information screen; use Back/Home or a screen shortcut.",
+        "Click a tag card to select that preset.",
+        "Drag RGB sliders, click +/- or presets; R selects Medium Blue.",
+        "Information screen; use Back/Home or a screen shortcut.",
+        "Information screen; use Back/Home or a screen shortcut.",
+        "Information screen; use Back/Home or a screen shortcut.",
+        "Information screen; use Back/Home or a screen shortcut.",
+        "Information screen; use Back/Home or a screen shortcut.",
+        "Click color samples, RGB sliders, presets or Reset.",
+        "Click K +/- controls or a color sample.",
+        "Panel: presets/RGB/mode/speed/Start-Pause-Reset; drag or wheel to view.",
+        "T retrains the RL model.",
+        "Click a color sample or the 3D simulation button."
+    };
+    const float top = (float)WINDOW_HEIGHT - 40.0f;
+
+    draw_rect(0.0f, top, (float)WINDOW_WIDTH, 40.0f, 0.07f, 0.09f, 0.13f);
+    draw_rect(0.0f, top, (float)WINDOW_WIDTH, 1.0f, 0.19f, 0.27f, 0.38f);
+    draw_text(18.0f, top + 15.0f,
+              "Esc/Backspace: Back* | M: Home | N/P: Prev/Next | 1: Home, 2-9/0: Screens 2-10 | F1-F4: Screens 11-14 | Q: Quit",
+              GLUT_BITMAP_HELVETICA_10, 0.72f, 0.82f, 0.92f);
+    draw_text(18.0f, top + 32.0f,
+              "C: Capture all screens | R: Medium Blue | T: Retrain RL | *Backspace deletes text while a field is active.    ",
+              GLUT_BITMAP_HELVETICA_10, 0.58f, 0.69f, 0.80f);
+
+    int screen = g_appState.currentScreen;
+    if (screen >= 0 && screen < NUM_SCREENS) {
+        draw_text(815.0f, top + 32.0f, screenHelp[screen],
+                  GLUT_BITMAP_HELVETICA_10, 0.78f, 0.86f, 0.96f);
+    }
+}
+
 void render_dashboard(void) {
-    glViewport(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, s_windowWidth, s_windowHeight);
     glClearColor(0.09f, 0.11f, 0.15f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -2328,11 +2520,15 @@ void render_dashboard(void) {
         sim3d_render(&g_appState.sim3d,
                      g_appState.currentRGB,
                      &g_appState.mlPrediction,
-                     &g_appState.rlResult);
+                     &g_appState.rlResult,
+                     s_viewportX,
+                     s_viewportY,
+                     s_viewportHeight,
+                     s_layoutScale);
     }
 
     /* Restore full-window 2D orthographic projection for UI & HUD */
-    glViewport(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT);
+    glViewport(s_viewportX, s_viewportY, s_viewportWidth, s_viewportHeight);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     gluOrtho2D(0, WINDOW_WIDTH, WINDOW_HEIGHT, 0);
@@ -2389,6 +2585,7 @@ void render_dashboard(void) {
             draw_screen_ml_rl_comparison();
             break;
     }
+    draw_screen_footer();
 
     /* Auto-save initial frame to dashboard_output.bmp on first launch */
     static int s_savedInitial = 0;
@@ -2452,16 +2649,23 @@ void capture_all_screenshots(void) {
  * ------------------------------------------------------------- */
 
 void handle_mouse_click(int button, int state, int x, int y) {
+    if (state == GLUT_UP) {
+        if (button == GLUT_LEFT_BUTTON) g_appState.isDraggingSlider = -1;
+        if (button == GLUT_LEFT_BUTTON || button == GLUT_RIGHT_BUTTON) {
+            g_appState.sim3d.dragMode = 0;
+        }
+        return;
+    }
+    if (!to_design_coordinates(&x, &y)) return;
+
     /* Right mouse button support for 3D camera zoom */
     if (button == GLUT_RIGHT_BUTTON) {
-        if (g_appState.currentScreen == SCREEN_3D_SIMULATION && state == GLUT_DOWN &&
+        if (g_appState.currentScreen == SCREEN_3D_SIMULATION &&
             x >= SIM3D_VIEW_X && x <= SIM3D_VIEW_X + SIM3D_VIEW_W &&
             y >= SIM3D_VIEW_Y && y <= SIM3D_VIEW_Y + SIM3D_VIEW_H) {
             g_appState.sim3d.dragMode = 2;
             g_appState.sim3d.lastMouseX = x;
             g_appState.sim3d.lastMouseY = y;
-        } else if (state == GLUT_UP) {
-            g_appState.sim3d.dragMode = 0;
         }
         return;
     }
@@ -2469,6 +2673,19 @@ void handle_mouse_click(int button, int state, int x, int y) {
     if (button != GLUT_LEFT_BUTTON) return;
 
     if (state == GLUT_DOWN) {
+        g_appState.activeRgbField = -1;
+        g_appState.textFieldActive = 0;
+        if (y >= 9 && y <= 38 && g_appState.currentScreen != SCREEN_MAIN_MENU) {
+            if (x >= 12 && x <= 66) {
+                go_back();
+                return;
+            }
+            if (x >= 70 && x <= 128) {
+                switch_screen(SCREEN_MAIN_MENU);
+                return;
+            }
+        }
+
         /* Check Click on Top Navigation Bar Tabs */
         if (y >= 48 && y <= 80) {
             float tabW = (float)(WINDOW_WIDTH - 20.0f) / (float)NUM_SCREENS;
@@ -2487,40 +2704,10 @@ void handle_mouse_click(int button, int state, int x, int y) {
 
         /* Screen-Specific Mouse Handlers */
         if (g_appState.currentScreen == SCREEN_MAIN_MENU) {
-            float gridY = 204.0f;
-            float cardW = 372.0f;
-            float cardH = 112.0f;
-            float gapX = 22.0f;
-            float gapY = 12.0f;
-
-            for (int row = 0; row < 3; row++) {
-                for (int col = 0; col < 3; col++) {
-                    int idx = row * 3 + col;
-                    float cx = 30.0f + col * (cardW + gapX);
-                    float cy = gridY + row * (cardH + gapY);
-                    if (x >= cx && x <= cx + cardW && y >= cy && y <= cy + cardH) {
-                        int targets[9] = {
-                            SCREEN_TAG_DESCRIPTION, SCREEN_TAG_SELECTION, SCREEN_RGB_CUSTOMIZATION,
-                            SCREEN_COLOR_CONVERSION, SCREEN_INK_OPTIMIZATION, SCREEN_COMPARISON_GRAPH,
-                            SCREEN_QR_CODE, SCREEN_COST_EFFICIENCY, SCREEN_FINAL_OUTPUT
-                        };
-                        switch_screen(targets[idx]);
-                        return;
-                    }
-                }
-            }
-
-            /* Row 4: Integrated ML, 3D, RL Cards (Screens 11..14) */
-            float aiRowY = gridY + 3 * (cardH + gapY) + 4.0f;
-            float aiCardW = 275.0f;
-            float aiCardH = 128.0f;
-            float aiGapX = 16.6f;
-            for (int i = 0; i < 4; i++) {
-                float cx = 30.0f + i * (aiCardW + aiGapX);
-                if (x >= cx && x <= cx + aiCardW && y >= aiRowY && y <= aiRowY + aiCardH) {
-                    switch_screen(SCREEN_ML_CLASSIFICATION + i);
-                    return;
-                }
+            int featureIndex = dashboard_feature_at(x, y);
+            if (featureIndex >= 0) {
+                switch_screen(s_dashboardFeatures[featureIndex].screen);
+                return;
             }
         } else if (g_appState.currentScreen == SCREEN_TAG_SELECTION) {
             float tagW = 225.0f;
@@ -2691,7 +2878,6 @@ void handle_mouse_click(int button, int state, int x, int y) {
                 }
             }
         } else if (g_appState.currentScreen == SCREEN_3D_SIMULATION) {
-            /* Drag inside 3D Viewport to rotate camera */
             if (x >= SIM3D_VIEW_X && x <= SIM3D_VIEW_X + SIM3D_VIEW_W &&
                 y >= SIM3D_VIEW_Y && y <= SIM3D_VIEW_Y + SIM3D_VIEW_H) {
                 g_appState.sim3d.dragMode = 1;
@@ -2703,66 +2889,105 @@ void handle_mouse_click(int button, int state, int x, int y) {
             float hudX = SIM3D_VIEW_X + SIM3D_VIEW_W + 16.0f;
             float hudY = SIM3D_VIEW_Y - 2.0f;
             float hudW = WINDOW_WIDTH - hudX - 20.0f;
-            float sAY = hudY + 42.0f;
+            float left = hudX + 14.0f;
+            float presetGap = 6.0f;
+            float presetW = (hudW - 28.0f - 2.0f * presetGap) / 3.0f;
 
-            /* Play / Pause */
-            if (x >= hudX + 14.0f && x <= hudX + 148.0f && y >= sAY + 24.0f && y <= sAY + 52.0f) {
-                g_appState.sim3d.isPlaying = !g_appState.sim3d.isPlaying;
-                glutPostRedisplay();
-                return;
-            }
-            /* Restart Print */
-            if (x >= hudX + 158.0f && x <= hudX + 292.0f && y >= sAY + 24.0f && y <= sAY + 52.0f) {
-                sim3d_restart_print(&g_appState.sim3d);
-                glutPostRedisplay();
-                return;
-            }
-            /* Toggle RL vs Baseline */
-            if (x >= hudX + 14.0f && x <= hudX + hudW - 14.0f && y >= sAY + 60.0f && y <= sAY + 88.0f) {
-                g_appState.sim3d.useRLMode = !g_appState.sim3d.useRLMode;
-                glutPostRedisplay();
-                return;
+            for (int i = 0; i < 3; i++) {
+                float bx = left + i * (presetW + presetGap);
+                if (x >= bx && x <= bx + presetW &&
+                    y >= hudY + 43.0f && y <= hudY + 71.0f) {
+                    select_preset_tag(i);
+                    return;
+                }
             }
 
-            /* Camera presets */
-            float sBY = hudY + 186.0f;
+            float fieldX[3] = { hudX + 75.0f, hudX + 144.0f, hudX + 213.0f };
+            for (int i = 0; i < 3; i++) {
+                if (x >= fieldX[i] && x <= fieldX[i] + 62.0f &&
+                    y >= hudY + 90.0f && y <= hudY + 120.0f) {
+                    begin_rgb_input(i);
+                    glutPostRedisplay();
+                    return;
+                }
+            }
+
+            float rgbSliderX = hudX + 38.0f;
+            float rgbSliderW = hudW - 84.0f;
+            for (int i = 0; i < 3; i++) {
+                float sy = hudY + 135.0f + i * 24.0f;
+                if (x >= rgbSliderX && x <= rgbSliderX + rgbSliderW &&
+                    y >= sy - 5.0f && y <= sy + 14.0f) {
+                    g_appState.isDraggingSlider = i;
+                    float cx = (float)x;
+                    int value = (int)(((cx - rgbSliderX) / rgbSliderW) * 255.0f);
+                    if (i == 0) update_custom_rgb(value, g_appState.g255, g_appState.b255);
+                    else if (i == 1) update_custom_rgb(g_appState.r255, value, g_appState.b255);
+                    else update_custom_rgb(g_appState.r255, g_appState.g255, value);
+                    return;
+                }
+            }
+
+            float modeW = (hudW - 36.0f) / 2.0f;
+            if (y >= hudY + 242.0f && y <= hudY + 270.0f) {
+                if (x >= left && x <= left + modeW) {
+                    g_appState.sim3d.useRLMode = 0;
+                    glutPostRedisplay();
+                    return;
+                }
+                if (x >= left + modeW + 8.0f && x <= left + 2.0f * modeW + 8.0f) {
+                    g_appState.sim3d.useRLMode = 1;
+                    glutPostRedisplay();
+                    return;
+                }
+            }
+
+            float speedX = left;
+            float speedW = hudW - 72.0f;
+            if (x >= speedX && x <= speedX + speedW &&
+                y >= hudY + 296.0f && y <= hudY + 311.0f) {
+                g_appState.isDraggingSlider = 3;
+                set_printer_speed_from_x(x);
+                return;
+            }
+
+            float actionY = hudY + 315.0f;
+            float actionW = (hudW - 34.0f) / 3.0f;
+            if (y >= actionY && y <= actionY + 28.0f) {
+                for (int action = 0; action < 3; action++) {
+                    float bx = left + action * (actionW + 3.0f);
+                    if (x < bx || x > bx + actionW) continue;
+                    if (action == 0) sim3d_start_print(&g_appState.sim3d);
+                    else if (action == 1) sim3d_pause_print(&g_appState.sim3d);
+                    else sim3d_reset_print(&g_appState.sim3d);
+                    glutPostRedisplay();
+                    return;
+                }
+            }
+
+            float cameraGap = 4.0f;
+            float cameraW = (hudW - 28.0f - 3.0f * cameraGap) / 4.0f;
             for (int i = 0; i < 4; i++) {
-                float bx = hudX + 14.0f + i * 70.0f;
-                if (x >= bx && x <= bx + 64.0f && y >= sBY + 24.0f && y <= sBY + 50.0f) {
+                float bx = left + i * (cameraW + cameraGap);
+                if (x >= bx && x <= bx + cameraW &&
+                    y >= hudY + 478.0f && y <= hudY + 504.0f) {
                     sim3d_set_preset_view(&g_appState.sim3d, i);
                     glutPostRedisplay();
                     return;
                 }
             }
-            /* Zoom In / Out */
-            if (x >= hudX + 14.0f && x <= hudX + 148.0f && y >= sBY + 56.0f && y <= sBY + 82.0f) {
+            float zoomW = (hudW - 34.0f) / 2.0f;
+            float zoomY = hudY + 510.0f;
+            if (x >= left && x <= left + zoomW && y >= zoomY && y <= zoomY + 26.0f) {
                 sim3d_zoom(&g_appState.sim3d, -0.55f);
                 glutPostRedisplay();
                 return;
             }
-            if (x >= hudX + 158.0f && x <= hudX + 292.0f && y >= sBY + 56.0f && y <= sBY + 82.0f) {
+            if (x >= left + zoomW + 6.0f && x <= left + 2.0f * zoomW + 6.0f &&
+                y >= zoomY && y <= zoomY + 26.0f) {
                 sim3d_zoom(&g_appState.sim3d, 0.55f);
                 glutPostRedisplay();
                 return;
-            }
-
-            /* Quick Tag Switcher Inside 3D View */
-            float sDY = hudY + 504.0f;
-            for (int i = 0; i < 6; i++) {
-                int col = i % 2;
-                int row = i / 2;
-                float bx = hudX + 14.0f + col * 142.0f;
-                float by = sDY + 26.0f + row * 38.0f;
-                if (x >= bx && x <= bx + 134.0f && y >= by && y <= by + 30.0f) {
-                    if (i == 0) select_preset_tag(PRESET_TAG_LIGHT_BLUE);
-                    else if (i == 1) select_preset_tag(PRESET_TAG_MEDIUM_BLUE);
-                    else if (i == 2) select_preset_tag(PRESET_TAG_DARK_BLUE);
-                    else if (i == 3) update_custom_rgb(215, 45, 45);
-                    else if (i == 4) update_custom_rgb(40, 175, 70);
-                    else update_custom_rgb(225, 200, 35);
-                    sim3d_restart_print(&g_appState.sim3d);
-                    return;
-                }
             }
         } else if (g_appState.currentScreen == SCREEN_RL_OPTIMIZATION) {
             float tlX = 45.0f;
@@ -2800,6 +3025,15 @@ void handle_mouse_click(int button, int state, int x, int y) {
 }
 
 void handle_mouse_motion(int x, int y) {
+    if (!to_design_coordinates(&x, &y)) {
+        if (g_appState.currentScreen == SCREEN_MAIN_MENU &&
+            g_appState.hoveredDashboardCard != -1) {
+            g_appState.hoveredDashboardCard = -1;
+            glutPostRedisplay();
+        }
+        return;
+    }
+
     if (g_appState.currentScreen == SCREEN_3D_SIMULATION && g_appState.sim3d.dragMode != 0) {
         int dx = x - g_appState.sim3d.lastMouseX;
         int dy = y - g_appState.sim3d.lastMouseY;
@@ -2815,6 +3049,38 @@ void handle_mouse_motion(int x, int y) {
             sim3d_zoom(&g_appState.sim3d, (float)dy * 0.03f);
         }
         glutPostRedisplay();
+        return;
+    }
+
+    if (g_appState.currentScreen == SCREEN_3D_SIMULATION &&
+        g_appState.isDraggingSlider == 3) {
+        set_printer_speed_from_x(x);
+        return;
+    }
+    if (g_appState.currentScreen == SCREEN_3D_SIMULATION &&
+        g_appState.isDraggingSlider >= 0 && g_appState.isDraggingSlider < 3) {
+        float sliderX = SIM3D_VIEW_X + SIM3D_VIEW_W + 16.0f + 38.0f;
+        float sliderW = WINDOW_WIDTH - (SIM3D_VIEW_X + SIM3D_VIEW_W + 16.0f) - 20.0f - 84.0f;
+        float cx = (float)x;
+        if (cx < sliderX) cx = sliderX;
+        if (cx > sliderX + sliderW) cx = sliderX + sliderW;
+        int value = (int)(((cx - sliderX) / sliderW) * 255.0f);
+        if (g_appState.isDraggingSlider == 0) {
+            update_custom_rgb(value, g_appState.g255, g_appState.b255);
+        } else if (g_appState.isDraggingSlider == 1) {
+            update_custom_rgb(g_appState.r255, value, g_appState.b255);
+        } else {
+            update_custom_rgb(g_appState.r255, g_appState.g255, value);
+        }
+        return;
+    }
+
+    if (g_appState.currentScreen == SCREEN_MAIN_MENU && g_appState.isDraggingSlider < 0) {
+        int hovered = dashboard_feature_at(x, y);
+        if (hovered != g_appState.hoveredDashboardCard) {
+            g_appState.hoveredDashboardCard = hovered;
+            glutPostRedisplay();
+        }
         return;
     }
 
@@ -2849,9 +3115,10 @@ void handle_mouse_motion(int x, int y) {
 
 void handle_mouse_wheel(int wheel, int direction, int x, int y) {
     (void)wheel;
-    (void)x;
-    (void)y;
-    if (g_appState.currentScreen == SCREEN_3D_SIMULATION) {
+    if (!to_design_coordinates(&x, &y)) return;
+    if (g_appState.currentScreen == SCREEN_3D_SIMULATION &&
+        x >= SIM3D_VIEW_X && x <= SIM3D_VIEW_X + SIM3D_VIEW_W &&
+        y >= SIM3D_VIEW_Y && y <= SIM3D_VIEW_Y + SIM3D_VIEW_H) {
         sim3d_zoom(&g_appState.sim3d, (direction > 0) ? -0.45f : 0.45f);
         glutPostRedisplay();
     }
@@ -2860,6 +3127,37 @@ void handle_mouse_wheel(int wheel, int direction, int x, int y) {
 void handle_keyboard(unsigned char key, int x, int y) {
     (void)x;
     (void)y;
+    if (key == 8 || key == 127) {
+        if (g_appState.textFieldActive && g_appState.rgbInputLength > 0) {
+            g_appState.rgbInputLength--;
+            g_appState.rgbInputBuffer[g_appState.rgbInputLength] = '\0';
+            g_appState.printerInputMessage[0] = '\0';
+            glutPostRedisplay();
+        } else if (!g_appState.textFieldActive) {
+            go_back();
+        }
+        return;
+    }
+    if (g_appState.textFieldActive) {
+        if (key == 13 || key == 10) {
+            commit_rgb_input();
+            return;
+        }
+        if (key >= '0' && key <= '9' &&
+            g_appState.rgbInputLength < (int)sizeof(g_appState.rgbInputBuffer) - 1) {
+            g_appState.rgbInputBuffer[g_appState.rgbInputLength++] = (char)key;
+            g_appState.rgbInputBuffer[g_appState.rgbInputLength] = '\0';
+            g_appState.printerInputMessage[0] = '\0';
+            glutPostRedisplay();
+            return;
+        }
+        if (key >= 32 && key <= 126) {
+            snprintf(g_appState.printerInputMessage, sizeof(g_appState.printerInputMessage),
+                     "RGB fields accept digits 0-255 only.");
+            glutPostRedisplay();
+            return;
+        }
+    }
     switch (key) {
         case '1': switch_screen(SCREEN_MAIN_MENU); break;
         case '2': switch_screen(SCREEN_TAG_DESCRIPTION); break;
@@ -2873,7 +3171,8 @@ void handle_keyboard(unsigned char key, int x, int y) {
         case '0': switch_screen(SCREEN_FINAL_OUTPUT); break;
         case ' ':
             if (g_appState.currentScreen == SCREEN_3D_SIMULATION) {
-                g_appState.sim3d.isPlaying = !g_appState.sim3d.isPlaying;
+                if (g_appState.sim3d.isPlaying) sim3d_pause_print(&g_appState.sim3d);
+                else sim3d_start_print(&g_appState.sim3d);
                 glutPostRedisplay();
             }
             break;
@@ -2918,6 +3217,8 @@ void handle_keyboard(unsigned char key, int x, int y) {
             select_preset_tag(PRESET_TAG_MEDIUM_BLUE);
             break;
         case 27: /* ESC */
+            go_back();
+            break;
         case 'q':
         case 'Q':
             exit(0);
